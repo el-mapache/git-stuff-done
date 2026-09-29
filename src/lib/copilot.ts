@@ -1,4 +1,4 @@
-import { CopilotClient } from '@github/copilot-sdk';
+import { createCopilotClient } from './copilotClient';
 import { extractGitHubUrls, fetchLinkInfo, type GitHubLinkInfo } from './github';
 
 const MODEL = 'gpt-4.1';
@@ -60,7 +60,7 @@ export async function callCopilot(
   timeout?: number,
 ): Promise<string> {
   const combinedPrompt = `${systemPrompt}\n\n---\n\n${userPrompt}`;
-  const client = new CopilotClient();
+  const client = createCopilotClient();
   try {
     const session = await client.createSession({ model });
     const response = await session.sendAndWait({ prompt: combinedPrompt }, timeout);

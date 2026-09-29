@@ -2,6 +2,17 @@
 
 All notable changes to git-stuff-done are documented here.
 
+## 2026-09-24
+
+### Fixed
+
+- **AI model selectors now show every model available to your Copilot account** — including the Slack thread summary selector, instead of showing only a small legacy subset.
+- **Images embedded in work logs now render on GitHub** — attachment links use repository-relative paths while continuing to work inside the dashboard.
+
+### Changed
+
+- **Daily Activity now runs only on demand** — automatic evening generation and standalone summary-file creation are disabled to prevent unwanted AI token usage. The **Daily activity** button remains available.
+
 ## 2026-07-30
 
 ### Added

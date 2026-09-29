@@ -1,4 +1,4 @@
-import { CopilotClient } from "@github/copilot-sdk";
+import { createCopilotClient } from "./copilotClient";
 import { FALLBACK_MODELS, type ModelOption } from "./model-types";
 
 export type { ModelOption };
@@ -22,7 +22,7 @@ export async function getModels(): Promise<ModelOption[]> {
 
   try {
     console.log("[models] Fetching models from Copilot SDK...");
-    const client = new CopilotClient();
+    const client = createCopilotClient();
     try {
       await client.start();
       const models = await client.listModels();

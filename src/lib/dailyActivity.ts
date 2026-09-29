@@ -54,7 +54,7 @@
  * configured, the extension isn't installed, or the search fails for any
  * reason — the GitHub-derived section is never blocked by a Slack failure.
  */
-import { CopilotClient } from "@github/copilot-sdk";
+import { createCopilotClient } from "./copilotClient";
 import { execFile } from "child_process";
 import { promisify } from "util";
 import { fetchGitHubActivity, extractGitHubUrls, fetchLinkInfo, type GitHubActivity, type GitHubLinkInfo } from "./github";
@@ -754,7 +754,7 @@ async function fetchSlackSummary(date: string): Promise<SlackResult> {
   const slackFacts =
     team && myUserId ? await renderEnrichedSlackFacts(messages, team, myUserId) : renderSlackFacts(messages);
 
-  const client = new CopilotClient();
+  const client = createCopilotClient();
   try {
     const session = await withTimeout(
       client.createSession({
@@ -808,7 +808,7 @@ async function fetchMentionsSummary(date: string): Promise<MentionsResult> {
     return { mentionsSection: "_Mentions summary unavailable._" };
   }
 
-  const client = new CopilotClient();
+  const client = createCopilotClient();
   try {
     const session = await withTimeout(
       client.createSession({
@@ -922,4 +922,3 @@ export async function generateAndSaveDailyActivitySummary(date: string): Promise
   commitWorkLog(`docs(activity): save daily activity summary ${filename}`);
   return filename;
 }
-

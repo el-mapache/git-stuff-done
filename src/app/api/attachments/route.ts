@@ -73,5 +73,5 @@ export async function POST(request: NextRequest) {
   const buffer = Buffer.from(await file.arrayBuffer());
   await writeFile(filepath, buffer);
 
-  return NextResponse.json({ url: `/api/attachments/${date}/${filename}` });
+  return NextResponse.json({ url: `../attachments/${date}/${filename}` });
 }
