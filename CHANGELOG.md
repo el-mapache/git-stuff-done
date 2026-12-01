@@ -2,6 +2,44 @@
 
 All notable changes to git-stuff-done are documented here.
 
+## 2026-12-01
+
+### Added
+
+- Local integrations can append links to a day's work log without duplicating an existing link or replacing notes.
+
+### Fixed
+
+- Work logs refresh after external additions and preserve pending typing when links are appended. Conflicting replacements and failed saves now show an error instead of silently losing notes or reporting a successful save.
+
+## 2026-11-30
+
+### Added
+
+- **Meetings in Daily Activity** — the end-of-day log now lists the meetings you accepted or organized (title, time, and a link to the calendar event), with whether a Teams recording is available. If you're not signed in to WorkIQ yet, a browser window opens to sign you in.
+- **Slack mention channel filters** — choose which channels to include or exclude in Daily Activity mentions. Direct and group messages remain included.
+
+### Changed
+
+- **Better Slack mentions in Daily Activity** — the Mentions section is now titled **Slack Mentions**, searches additional pages of messages, includes the surrounding conversation, and notes whether you've responded. A warning appears if some Slack activity couldn't be read.
+- **Cleaner Daily Activity output** — meetings no longer include an attendance disclaimer, and the Slack Mentions section is omitted when there are no mentions to show.
+- **More Copilot agent PRs in Daily Activity** — PRs can now be found using GitHub activity as well as recent agent sessions, including when regenerating past days.
+
+### Removed
+
+- **Slack summary in Daily Activity** — the summary of Slack messages you sent has been removed. Daily Activity no longer shows "Slack summary unavailable."
+
+## 2026-10-14
+
+### Fixed
+
+- Automatic and manual work-log commits no longer include unrelated staged code. Push failures are reported without losing local commits, and pending pushes can be retried without making another edit.
+- Comma-separated GitHub organizations now work consistently across PRs, issues, notifications, link titles, repository selection, member autocomplete, and daily activity. Ignored repositories can be scoped to one organization while existing name-only exclusions still apply across organizations.
+
+### Changed
+
+- PR refreshes fetch details in smaller sequential batches, reducing request fan-out while keeping successful results if another batch fails.
+
 ## 2026-09-24
 
 ### Fixed

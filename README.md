@@ -17,8 +17,8 @@
 - **🔔 Notifications** — Filtered GitHub notifications for reviews, mentions, and assignments.
 - **🤖 Agent Sessions** — Browse recent Copilot Cloud Agent sessions with summaries and PR/commit links.
 - **📝 Scratchpad** — Persistent free-form markdown editor that lives across all days, with a built-in linkify action for turning bare GitHub and Slack links into richer markdown links.
-- **🚀 Auto-commit & Push** — Hourly auto-commit of your logs and TODOs to a git repository
-- **📊 Daily Activity** — On-demand activity log appended to your work log via the **Daily activity** button: a factual list of all your GitHub activity that day (issues/PRs opened, closed, and merged; PR reviews given; comments on issues and PRs; commits pushed — including Copilot agent PRs), a bullet-point summary of Slack messages you sent (grouped by channel and thread, reasoning about the context of each thread, optionally restricted to a **Slack Channels** allowlist in Settings), and a `### Mentions` section summarizing Slack messages where others `@mention` you across **every** channel and DM (bot-authored mentions are filtered out). The Slack summary includes the real surrounding conversation for each thread (not just the message you sent), so the summary better reflects what was actually being discussed. Any GitHub PR/issue links mentioned in Slack are linkified using the same convention as elsewhere in the app.
+- **🚀 Auto-commit & Push** — Hourly auto-commit of your logs, summaries, attachments, and app data without including unrelated staged code. Failed pushes preserve local commits and are retried hourly or with **Commit & Push**; manual commit and summary actions show push errors rather than reporting success.
+- **📊 Daily Activity** — On-demand activity log appended to your work log via the **Daily activity** button: a factual list of your GitHub activity (including Copilot agent PRs), a `### Meetings` list of meetings you accepted or organized (via WorkIQ, with Teams recording availability), and a `### Slack Mentions` section when there are mentions in selected channels and DMs. Mentions include surrounding conversation and response status; warnings appear if activity couldn't be read.
 
 
 ## Prerequisites
@@ -27,7 +27,8 @@
 - **GitHub Copilot CLI authentication** — sign in to the Copilot CLI once so the bundled CLI runtime can use your account — [installation guide](https://docs.github.com/en/copilot/how-tos/set-up/install-copilot-cli)
 - **GitHub Personal Access Token** with Issues, PRs, Notifications, Actions, and Contents scopes (write access required for Copilot agent assignment)
 - **GitHub CLI** (`gh`) — optional fallback for GitHub API access
-- **gh-slack extension** — optional, enables Slack thread viewing and the Daily Activity Slack summary: `gh extension install https://github.com/rneatherway/gh-slack`, then run `eval $(gh-slack auth -t <your-slack-team>)` once to authenticate.
+- **WorkIQ** — optional, enables the Daily Activity Meetings section. Install the WorkIQ plugin for Copilot CLI. The first run opens a browser window to sign in to WorkIQ, which usually finishes on its own via single sign-on. Set `DAILY_ACTIVITY_MEETINGS=off` to disable meetings.
+- **gh-slack extension** — optional, enables Slack thread viewing and Daily Activity Slack mentions: `gh extension install https://github.com/rneatherway/gh-slack`, then run `eval $(gh-slack auth -t <your-slack-team>)` once to authenticate.
 
 
 
@@ -53,7 +54,7 @@
 
    Edit `.env.local`:
    - `GITHUB_READ_TOKEN` — the PAT from step 2
-   - `GITHUB_ORG` — your GitHub org name
+   - `GITHUB_ORG` — one GitHub org name or a comma-separated list, such as `my-org,another-org`
    - `SLACK_TEAM` — your Slack team name, such as `github-grid.enterprise`
    - `GIT_STUFF_DONE_DATA_DIR` — (recommended) path to a separate git repo for logs/TODOs
 
@@ -67,14 +68,45 @@
 
 | Variable                  | Default                           | Description                                                             |
 | ------------------------- | --------------------------------- | ----------------------------------------------------------------------- |
-| `GITHUB_ORG`              | _(none)_                          | GitHub org to filter notifications, PRs, and links                      |
+| `GITHUB_ORG`              | _(none)_                          | Comma-separated GitHub orgs for PRs, issues, notifications, links, repository selection, member autocomplete, and daily activity |
 | `GITHUB_READ_TOKEN`       | _(falls back to `gh auth token`)_ | GitHub PAT with Issues, PRs, Notifications, Actions, Contents scopes    |
 | `GIT_STUFF_DONE_DATA_DIR` | `./` (app dir)                    | Path to a git repo where `logs/` and `data/` will be stored             |
 | `DAILY_ACTIVITY_MODEL`    | `gpt-4.1`                         | Model used to summarize Slack activity for the daily log                |
 | `SLACK_TEAM`              | _(falls back to first `GITHUB_ORG` value)_ | Slack team name passed to `gh slack`, used to search your Slack activity for the daily log |
 
-Daily Activity runs only when you select the **Daily activity** button. By default, its Slack summary checks every public channel you posted in; to restrict it to specific channels, add them to the **Slack Channels** allowlist in the Settings panel (or `slackChannels` in `data/config.json`).
+Daily Activity runs only when you select the **Daily activity** button.
 
+In Settings, use the Slack channel allowlist and blocklist to filter Daily Activity mentions. An empty allowlist includes all channels; the blocklist always takes precedence. Direct and group messages are always included.
+
+Organization names are trimmed, deduplicated, and matched case-insensitively. In **Ignored Repos**, use `owner/repo-name` to exclude a repository in just one organization, or `repo-name` to exclude that name across all configured organizations. PR details are fetched in sequential GraphQL batches of at most five PRs, rather than one REST detail request per PR; a failed batch does not discard details from successful batches.
+
+Auto-commit only includes `logs/`, `summaries/`, `attachments/`, and `data/` under `GIT_STUFF_DONE_DATA_DIR`. Unrelated staged and unstaged changes remain untouched. Configure a writable Git remote and upstream branch in that repository; push failures (including a missing upstream) are reported separately from successful local commits. Retrying **Commit & Push** does not require another edit.
+
+## Local work-log integrations
+
+Use the running dashboard's `POST /api/log` endpoint to append a link without replacing the day's notes:
+
+```bash
+curl --fail-with-body http://127.0.0.1:3000/api/log \
+  -H 'Content-Type: application/json' \
+  --data '{"date":"2026-12-01","title":"Meeting recap","url":"https://example.com/recap"}'
+```
+
+The date is `YYYY-MM-DD` in Pacific time. The endpoint writes to the server's `GIT_STUFF_DONE_DATA_DIR`, ignores a URL already present in that day's log, and returns `{ success, added, content, date }`. It does not commit or push, but the dashboard's existing hourly auto-commit **still commits and pushes** these edits. This endpoint alone does not make the application local-only. Keep the server on a trusted local interface.
+
+The editor checks for external updates every five seconds while visible and on tab focus. External appends are merged with pending typing. Incompatible edits show an error instead of overwriting either version; keep the draft open and copy it before reloading to reconcile it with the saved file. Full replacements using `PUT /api/log` must include `baseContent`, the exact content previously returned by `GET /api/log?date=YYYY-MM-DD`; a stale replacement returns HTTP 409 with the current saved `content`.
+
+Integrations must use the API rather than editing files directly to participate in serialized, atomic writes. A competing writer causes a retryable error after five seconds. If an app crash leaves a `logs/YYYY-MM-DD.md.lock` directory, stop all app instances and confirm no writer is running before removing that specific empty directory.
+
+## Development checks
+
+```bash
+npm test        # Focused storage, editor synchronization, Git, and GitHub regression tests
+npm run lint    # ESLint
+npm run build   # Production build and TypeScript checks
+```
+
+The tests use disposable local Git repositories and mocked GitHub responses; they do not call live GitHub, Slack, or Copilot services.
 
 ## Screenshots
 

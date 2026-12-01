@@ -1,5 +1,7 @@
-import { readFile, writeFile, mkdir, access, readdir, unlink } from "fs/promises";
+import { readFile, writeFile, mkdir, access, readdir, unlink, rename, rmdir } from "fs/promises";
+import { randomUUID } from "crypto";
 import path from "path";
+import { normalizeSlackChannel } from "./slackChannels";
 
 // --- Types ---
 
@@ -17,6 +19,7 @@ export type AppConfig = {
   dailyActivityHour: number;
   dailySummaryFileHour: number;
   slackChannels: string[];
+  blockedSlackChannels: string[];
 };
 
 // --- Paths ---
@@ -73,16 +76,66 @@ async function ensureDirs(): Promise<void> {
 // --- Log I/O ---
 
 export async function readLog(date: string): Promise<string> {
+  if (!isValidDate(date)) throw new Error("Invalid date format");
   try {
     return await readFile(getLogPath(date), "utf-8");
-  } catch {
-    return "";
+  } catch (error) {
+    if (error instanceof Error && "code" in error && error.code === "ENOENT") return "";
+    throw error;
   }
 }
 
-export async function writeLog(date: string, content: string): Promise<void> {
+export class LogConflictError extends Error {
+  constructor(public readonly content: string) {
+    super("The log changed since it was loaded. Your edits have not been overwritten.");
+    this.name = "LogConflictError";
+  }
+}
+
+/** Serialize cooperating writers across app workers; crashed locks fail closed. */
+export async function updateLog(date: string, update: (current: string) => string): Promise<string> {
+  if (!isValidDate(date)) throw new Error("Invalid date format");
   await ensureDirs();
-  await writeFile(getLogPath(date), content, "utf-8");
+  const filename = getLogPath(date);
+  const lock = `${filename}.lock`;
+  const deadline = Date.now() + 5000;
+  for (;;) {
+    try {
+      await mkdir(lock);
+      break;
+    } catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === "EEXIST")) throw error;
+      if (Date.now() >= deadline) throw new Error(`Log ${date} is locked by another writer; retry later.`);
+      await new Promise((resolve) => setTimeout(resolve, 25));
+    }
+  }
+  const temporary = path.join(dataRoot(), `.log-${date}-${randomUUID()}.tmp`);
+  try {
+    const current = await readLog(date);
+    const content = update(current);
+    if (content !== current) {
+      await writeFile(temporary, content, "utf-8");
+      await rename(temporary, filename);
+    }
+    return content;
+  } finally {
+    try {
+      await unlink(temporary);
+    } catch (error) {
+      if (!(error instanceof Error && "code" in error && error.code === "ENOENT")) throw error;
+    } finally {
+      await rmdir(lock);
+    }
+  }
+}
+
+export async function writeLog(date: string, content: string, baseContent?: string): Promise<string> {
+  return updateLog(date, (current) => {
+    if (baseContent !== undefined && current !== baseContent && current !== content) {
+      throw new LogConflictError(current);
+    }
+    return content;
+  });
 }
 
 export async function readRichLog(date: string): Promise<string> {
@@ -153,13 +206,37 @@ function configPath(): string {
   return path.join(dataDir(), "config.json");
 }
 
-const defaultConfig: AppConfig = { ignoredRepos: [], fontSize: '1', dailyActivityHour: 18, dailySummaryFileHour: 20, slackChannels: [] };
+const defaultConfig: AppConfig = {
+  ignoredRepos: [],
+  fontSize: '1',
+  dailyActivityHour: 18,
+  dailySummaryFileHour: 20,
+  slackChannels: [],
+  blockedSlackChannels: [],
+};
 
-export async function readConfig(): Promise<AppConfig> {
+export async function readConfig(options: { strict?: boolean } = {}): Promise<AppConfig> {
   try {
     const raw = await readFile(configPath(), "utf-8");
-    return { ...defaultConfig, ...JSON.parse(raw) } as AppConfig;
-  } catch {
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      throw new Error("Invalid settings format");
+    }
+    const config = { ...defaultConfig, ...parsed } as AppConfig;
+    if (options.strict) {
+      for (const list of [config.slackChannels, config.blockedSlackChannels]) {
+        if (!Array.isArray(list) || list.some((channel: unknown) =>
+          typeof channel !== "string" || !normalizeSlackChannel(channel)
+        )) {
+          throw new Error("Invalid Slack channel settings");
+        }
+      }
+    }
+    return config;
+  } catch (error) {
+    if (options.strict && !(error instanceof Error && "code" in error && error.code === "ENOENT")) {
+      throw error;
+    }
     return { ...defaultConfig };
   }
 }

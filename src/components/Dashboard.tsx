@@ -22,7 +22,7 @@ import {
   verticalListSortingStrategy,
   arrayMove,
 } from '@dnd-kit/sortable';
-import { Upload, Moon, Sun, BarChart2, Search, Settings, LayoutGrid, LayoutList, Menu, X, ChevronLeft, ChevronRight, FileText, Check, Minus } from 'lucide-react';
+import { Upload, Moon, Sun, BarChart2, Search, Settings, LayoutGrid, LayoutList, Menu, X, ChevronLeft, ChevronRight, FileText, Check } from 'lucide-react';
 import RawWorkLog from './RawWorkLog';
 import TodoList from './TodoList';
 import MyPRs from './MyPRs';
@@ -34,11 +34,18 @@ import AiModal from './AiModal';
 import SummariesModal from './SummariesModal';
 import SearchModal from './SearchModal';
 import CalendarPicker from './CalendarPicker';
-import { GITHUB_ORG } from '@/lib/constants';
 import { DEMO_CONFIG } from '@/lib/demo';
+import { normalizeSlackChannel } from '@/lib/slackChannels';
 
 type PanelId = 'log' | 'todos' | 'prs' | 'issues' | 'notifs' | 'sessions' | 'scratchpad';
 type LayoutMode = 'grid' | 'column' | 'row';
+
+const SLACK_CHANNEL_LISTS = [
+  { key: 'slackChannels', label: 'Allowlist', help: 'Leave empty to include all channels.', empty: 'All channels allowed.' },
+  { key: 'blockedSlackChannels', label: 'Blocklist', help: 'Blocked channels are excluded even if allowed.', empty: 'No channels blocked.' },
+] as const;
+type SlackChannelListKey = (typeof SLACK_CHANNEL_LISTS)[number]['key'];
+type SlackChannelLists = Record<SlackChannelListKey, string[]>;
 
 const PANEL_LABELS: Record<PanelId, string> = {
   log: 'Work Log',
@@ -52,7 +59,7 @@ const PANEL_LABELS: Record<PanelId, string> = {
 const ALL_PANELS: PanelId[] = ['log', 'todos', 'prs', 'issues', 'notifs', 'sessions', 'scratchpad'];
 const DEFAULT_PANELS: PanelId[] = ['log', 'todos', 'prs', 'issues', 'notifs'];
 
-type CommitState = 'idle' | 'committing' | 'success' | 'no-changes' | 'error';
+type CommitState = 'idle' | 'committing' | 'success' | 'error';
 
 const FONT_SIZE_OPTIONS = [
   { label: 'Compact', scale: '0.875' },
@@ -133,6 +140,7 @@ export default function Dashboard() {
   const { theme, setTheme } = useTheme();
   const [mounted, setMounted] = useState(false);
   const [commitState, setCommitState] = useState<CommitState>('idle');
+  const [commitError, setCommitError] = useState<string | null>(null);
   const [date, setDate] = useState(todayISO);
   const [showAiModal, setShowAiModal] = useState(false);
 
@@ -294,27 +302,40 @@ export default function Dashboard() {
   const [showSettings, setShowSettings] = useState(false);
   const [ignoredRepos, setIgnoredRepos] = useState<string[]>([]);
   const [repoInput, setRepoInput] = useState('');
-  const [slackChannels, setSlackChannels] = useState<string[]>([]);
-  const [channelInput, setChannelInput] = useState('');
+  const [slackChannelLists, setSlackChannelLists] = useState<SlackChannelLists>({ slackChannels: [], blockedSlackChannels: [] });
+  const [slackChannelInputs, setSlackChannelInputs] = useState<Record<SlackChannelListKey, string>>({ slackChannels: '', blockedSlackChannels: '' });
+  const [slackSettingsReady, setSlackSettingsReady] = useState(false);
+  const [slackSettingsSaving, setSlackSettingsSaving] = useState(false);
+  const [slackSettingsError, setSlackSettingsError] = useState<string | null>(null);
   const [notifsKey, setNotifsKey] = useState(0);
   const [fontScale, setFontScale] = useState(loadFontScale);
 
   const fetchConfig = useCallback(async () => {
     if (isDemo) {
       setIgnoredRepos(DEMO_CONFIG.ignoredRepos);
-      setSlackChannels(DEMO_CONFIG.slackChannels);
+      setSlackChannelLists({ slackChannels: DEMO_CONFIG.slackChannels, blockedSlackChannels: DEMO_CONFIG.blockedSlackChannels });
+      setSlackSettingsReady(true);
       return;
     }
     try {
       const res = await fetch('/api/config');
+      if (!res.ok) throw new Error('Unable to load settings.');
       const data = await res.json();
+      if (!Array.isArray(data.slackChannels) || !Array.isArray(data.blockedSlackChannels)) {
+        throw new Error('Invalid Slack channel settings.');
+      }
       setIgnoredRepos(data.ignoredRepos ?? []);
-      setSlackChannels(data.slackChannels ?? []);
+      setSlackChannelLists({ slackChannels: data.slackChannels, blockedSlackChannels: data.blockedSlackChannels });
+      setSlackSettingsReady(true);
+      setSlackSettingsError(null);
       const serverScale = data.fontSize ?? '1';
       setFontScale(serverScale);
       document.documentElement.style.setProperty('--text-scale', serverScale);
       localStorage.setItem('gsd-font-size', serverScale);
-    } catch { /* ignore */ }
+    } catch {
+      setSlackSettingsReady(false);
+      setSlackSettingsError('Unable to load settings. Reload the page to try again.');
+    }
   }, [isDemo]);
 
   useEffect(() => { fetchConfig(); }, [fetchConfig]);
@@ -342,41 +363,74 @@ export default function Dashboard() {
     await saveIgnoredRepos(ignoredRepos.filter((r) => r !== repo));
   }
 
-  async function saveSlackChannels(channels: string[]) {
-    setSlackChannels(channels);
-    if (!isDemo) {
-      await fetch('/api/config', {
+  async function saveSlackChannelList(key: SlackChannelListKey, channels: string[]): Promise<boolean> {
+    if (slackSettingsSaving) return false;
+    setSlackSettingsError(null);
+    if (isDemo) {
+      setSlackChannelLists((current) => ({ ...current, [key]: channels }));
+      return true;
+    }
+    setSlackSettingsSaving(true);
+    try {
+      const res = await fetch('/api/config', {
         method: 'PUT',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ slackChannels: channels }),
+        body: JSON.stringify({ [key]: channels }),
       });
+      if (!res.ok) throw new Error(`Unable to save Slack channel settings (HTTP ${res.status}).`);
+      const data = await res.json();
+      if (!Array.isArray(data[key]) || !data[key].every((channel: unknown) => typeof channel === 'string')) {
+        throw new Error('Invalid response while saving Slack channel settings.');
+      }
+      setSlackChannelLists((current) => ({ ...current, [key]: data[key] }));
+      return true;
+    } catch (error) {
+      setSlackSettingsError(error instanceof Error ? error.message : 'Unable to save Slack channel settings.');
+      return false;
+    } finally {
+      setSlackSettingsSaving(false);
     }
   }
 
-  async function addSlackChannel() {
-    const channel = channelInput.trim().replace(/^#/, '');
-    if (!channel || slackChannels.includes(channel)) return;
-    setChannelInput('');
-    await saveSlackChannels([...slackChannels, channel]);
+  async function addSlackChannel(key: SlackChannelListKey) {
+    const channel = normalizeSlackChannel(slackChannelInputs[key]);
+    if (!channel || channel.length > 200) {
+      setSlackSettingsError('Enter a channel name of up to 200 characters.');
+      return;
+    }
+    if (slackChannelLists[key].some((existing) => normalizeSlackChannel(existing) === channel)) {
+      setSlackSettingsError('That channel is already on this list.');
+      return;
+    }
+    if (slackChannelLists[key].length >= 100) {
+      setSlackSettingsError('Each channel list can contain at most 100 channels.');
+      return;
+    }
+    if (await saveSlackChannelList(key, [...slackChannelLists[key], channel])) {
+      setSlackChannelInputs((current) => ({ ...current, [key]: '' }));
+    }
   }
 
-  async function removeSlackChannel(channel: string) {
-    await saveSlackChannels(slackChannels.filter((c) => c !== channel));
+  async function removeSlackChannel(key: SlackChannelListKey, channel: string) {
+    await saveSlackChannelList(key, slackChannelLists[key].filter((existing) => existing !== channel));
   }
 
   async function handleCommit() {
     if (commitTimerRef.current) clearTimeout(commitTimerRef.current);
     setCommitState('committing');
+    setCommitError(null);
     try {
       const res = await fetch('/api/commit', { method: 'POST' });
-      if (!res.ok) {
+      const data = await res.json();
+      if (!res.ok || !data.pushed) {
         setCommitState('error');
+        setCommitError(data.pushError || data.message || 'Failed to commit and push.');
       } else {
-        const data = await res.json();
-        setCommitState(data.committed ? 'success' : 'no-changes');
+        setCommitState('success');
       }
     } catch {
       setCommitState('error');
+      setCommitError('Unable to commit and push. Check the server connection and retry.');
     }
     commitTimerRef.current = setTimeout(() => setCommitState('idle'), 3000);
   }
@@ -441,10 +495,7 @@ export default function Dashboard() {
               <><Upload className="h-3.5 w-3.5 sm:hidden" aria-hidden="true" /><span className="hidden sm:inline">Commit &amp; Push</span></>
             )}
             {commitState === 'success' && (
-              <><Check className="h-3.5 w-3.5 sm:hidden" aria-hidden="true" /><span className="hidden sm:inline">✓ Committed</span></>
-            )}
-            {commitState === 'no-changes' && (
-              <><Minus className="h-3.5 w-3.5 sm:hidden" aria-hidden="true" /><span className="hidden sm:inline">No changes</span></>
+              <><Check className="h-3.5 w-3.5 sm:hidden" aria-hidden="true" /><span className="hidden sm:inline">✓ Synced</span></>
             )}
             {commitState === 'error' && (
               <><X className="h-3.5 w-3.5 sm:hidden" aria-hidden="true" /><span className="hidden sm:inline">Failed!</span></>
@@ -535,6 +586,11 @@ export default function Dashboard() {
           </button>
         </div>
       </header>
+      {commitError && (
+        <div role="alert" className="shrink-0 border-b border-destructive/20 bg-destructive/10 px-4 py-2 text-sm text-destructive whitespace-pre-wrap break-words">
+          {commitError}
+        </div>
+      )}
 
       {/* Panel visibility dropdown (portal) */}
       {typeof document !== 'undefined' && panelMenuOpen
@@ -587,7 +643,7 @@ export default function Dashboard() {
       {showSettings && (
         <div className="border-b border-border bg-card px-6 py-4">
           <div className="flex items-center justify-between mb-2">
-            <h3 className="text-sm font-semibold text-foreground">Ignored Repos <span className="text-muted-foreground font-normal">(in {GITHUB_ORG} org)</span></h3>
+            <h3 className="text-sm font-semibold text-foreground">Ignored Repos <span className="text-muted-foreground font-normal">(across configured organizations)</span></h3>
             <button onClick={() => setShowSettings(false)} className="text-xs text-muted-foreground hover:text-foreground">Close</button>
           </div>
           <form onSubmit={(e) => { e.preventDefault(); addIgnoredRepo(); }} className="flex gap-2 mb-2">
@@ -595,7 +651,7 @@ export default function Dashboard() {
               type="text"
               value={repoInput}
               onChange={(e) => setRepoInput(e.target.value)}
-              placeholder="repo-name"
+              placeholder="repo-name or owner/repo-name"
               className="flex-1 rounded-xl border border-input bg-muted/50 px-3 py-1.5 text-sm text-foreground placeholder-muted-foreground outline-none focus:border-primary focus:ring-2 focus:ring-ring/20"
             />
             <button type="submit" className="rounded-xl bg-accent px-3 py-1.5 text-sm font-medium text-accent-foreground transition hover:opacity-80">Add</button>
@@ -612,28 +668,42 @@ export default function Dashboard() {
               ))}
             </div>
           )}
-          {/* Slack Channels allowlist for Daily Activity */}
-          <div className="mt-4 pt-4 border-t border-border">
-            <h3 className="text-sm font-semibold text-foreground mb-2">Slack Channels <span className="text-muted-foreground font-normal">(for Daily Activity summary — leave empty to check all public channels)</span></h3>
-            <form onSubmit={(e) => { e.preventDefault(); addSlackChannel(); }} className="flex gap-2 mb-2">
-              <input
-                type="text"
-                value={channelInput}
-                onChange={(e) => setChannelInput(e.target.value)}
-                placeholder="channel-name"
-                className="flex-1 rounded-xl border border-input bg-muted/50 px-3 py-1.5 text-sm text-foreground placeholder-muted-foreground outline-none focus:border-primary focus:ring-2 focus:ring-ring/20"
-              />
-              <button type="submit" className="rounded-xl bg-accent px-3 py-1.5 text-sm font-medium text-accent-foreground transition hover:opacity-80">Add</button>
-            </form>
-            {slackChannels.length === 0 ? (
-              <p className="text-xs text-muted-foreground">No channels configured — checking all public channels.</p>
-            ) : (
-              <div className="flex flex-wrap gap-2">
-                {slackChannels.map((channel) => (
-                  <span key={channel} className="inline-flex items-center gap-1 rounded-full bg-secondary border border-border px-3 py-1 text-xs text-secondary-foreground font-medium">
-                    #{channel}
-                    <button onClick={() => removeSlackChannel(channel)} className="text-muted-foreground hover:text-foreground"><X className="h-3 w-3" aria-hidden="true" /></button>
-                  </span>
+          <div className="mt-4 border-t border-border pt-4">
+            <h3 className="mb-1 text-sm font-semibold text-foreground">Slack mentions</h3>
+            <p className="mb-3 text-xs text-muted-foreground">These lists filter channel mentions in Daily Activity. Direct and group messages are always included.</p>
+            {slackSettingsError && <p role="alert" className="mb-2 text-xs text-destructive">{slackSettingsError}</p>}
+            {slackSettingsReady && (
+              <div className="grid gap-4 md:grid-cols-2">
+                {SLACK_CHANNEL_LISTS.map((list) => (
+                  <div key={list.key}>
+                    <h4 className="text-sm font-medium text-foreground">{list.label}</h4>
+                    <p className="mb-2 text-xs text-muted-foreground">{list.help}</p>
+                    <form onSubmit={(event) => { event.preventDefault(); void addSlackChannel(list.key); }} className="mb-2 flex gap-2">
+                      <input
+                        type="text"
+                        aria-label={`${list.label} channel name`}
+                        value={slackChannelInputs[list.key]}
+                        onChange={(event) => setSlackChannelInputs((current) => ({ ...current, [list.key]: event.target.value }))}
+                        placeholder="#channel-name"
+                        maxLength={201}
+                        disabled={slackSettingsSaving}
+                        className="flex-1 rounded-xl border border-input bg-muted/50 px-3 py-1.5 text-sm text-foreground placeholder-muted-foreground outline-none focus:border-primary focus:ring-2 focus:ring-ring/20 disabled:opacity-50"
+                      />
+                      <button type="submit" disabled={slackSettingsSaving} className="rounded-xl bg-accent px-3 py-1.5 text-sm font-medium text-accent-foreground transition hover:opacity-80 disabled:opacity-50">Add</button>
+                    </form>
+                    {slackChannelLists[list.key].length === 0 ? (
+                      <p className="text-xs text-muted-foreground">{list.empty}</p>
+                    ) : (
+                      <div className="flex flex-wrap gap-2">
+                        {slackChannelLists[list.key].map((channel) => (
+                          <span key={channel} className="inline-flex items-center gap-1 rounded-full border border-border bg-secondary px-3 py-1 text-xs font-medium text-secondary-foreground">
+                            #{normalizeSlackChannel(channel)}
+                            <button type="button" aria-label={`Remove ${channel} from ${list.label}`} disabled={slackSettingsSaving} onClick={() => void removeSlackChannel(list.key, channel)} className="text-muted-foreground hover:text-foreground disabled:opacity-50"><X className="h-3 w-3" aria-hidden="true" /></button>
+                          </span>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                 ))}
               </div>
             )}
@@ -754,7 +824,7 @@ export default function Dashboard() {
     if (effectiveLayout === 'column') {
       const minHeightPx = visible.length * 400;
       return (
-        <DndContext sensors={dndSensors} collisionDetection={closestCenter} onDragStart={handleDragStart} onDragOver={handleDragOver} onDragEnd={handleDragEnd} onDragCancel={handleDragCancel}>
+        <DndContext id="dashboard-panels" sensors={dndSensors} collisionDetection={closestCenter} onDragStart={handleDragStart} onDragOver={handleDragOver} onDragEnd={handleDragEnd} onDragCancel={handleDragCancel}>
           <SortableContext items={visible} strategy={verticalListSortingStrategy}>
             <div className="overflow-y-auto flex-1 min-h-0">
               <PanelGroup key={`col-${stableKey}`} orientation="vertical" className="p-3" style={{ height: '100%', minHeight: minHeightPx }}>
@@ -785,7 +855,7 @@ export default function Dashboard() {
     if (effectiveLayout === 'row') {
       const minPanelWidthPx = 320;
       return (
-        <DndContext sensors={dndSensors} collisionDetection={closestCenter} onDragStart={handleDragStart} onDragOver={handleDragOver} onDragEnd={handleDragEnd} onDragCancel={handleDragCancel}>
+        <DndContext id="dashboard-panels" sensors={dndSensors} collisionDetection={closestCenter} onDragStart={handleDragStart} onDragOver={handleDragOver} onDragEnd={handleDragEnd} onDragCancel={handleDragCancel}>
           <SortableContext items={visible} strategy={horizontalListSortingStrategy}>
             <div className="min-w-0 flex-1 overflow-x-auto overflow-y-hidden">
               <PanelGroup
@@ -884,7 +954,7 @@ export default function Dashboard() {
     );
 
     return (
-      <DndContext sensors={dndSensors} collisionDetection={closestCenter} onDragStart={handleDragStart} onDragOver={handleDragOver} onDragEnd={handleDragEnd} onDragCancel={handleDragCancel}>
+      <DndContext id="dashboard-panels" sensors={dndSensors} collisionDetection={closestCenter} onDragStart={handleDragStart} onDragOver={handleDragOver} onDragEnd={handleDragEnd} onDragCancel={handleDragCancel}>
         <SortableContext items={visible} strategy={verticalListSortingStrategy}>
           {gridContent}
         </SortableContext>

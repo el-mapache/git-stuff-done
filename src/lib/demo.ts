@@ -6,6 +6,7 @@ export const DEMO_CONFIG = {
   ignoredRepos: ["noisy-bot-repo", "archived-2024"],
   fontSize: "1",
   slackChannels: [] as string[],
+  blockedSlackChannels: [] as string[],
 };
 
 export const DEMO_SLACK_THREAD = `**@sarah** — 2:45 PM
