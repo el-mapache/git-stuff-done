@@ -50,3 +50,7 @@ copilot-debug-logs-*
 # planning docs (not shipped product docs)
 docs/plans/
 docs/superpowers/
+
+
+# APM dependencies
+apm_modules/
