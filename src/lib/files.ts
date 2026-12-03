@@ -16,8 +16,6 @@ export type TodoItem = {
 export type AppConfig = {
   ignoredRepos: string[];
   fontSize: string;
-  dailyActivityHour: number;
-  dailySummaryFileHour: number;
   slackChannels: string[];
   blockedSlackChannels: string[];
 };
@@ -209,8 +207,6 @@ function configPath(): string {
 const defaultConfig: AppConfig = {
   ignoredRepos: [],
   fontSize: '1',
-  dailyActivityHour: 18,
-  dailySummaryFileHour: 20,
   slackChannels: [],
   blockedSlackChannels: [],
 };

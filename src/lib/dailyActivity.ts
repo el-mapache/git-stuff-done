@@ -37,8 +37,8 @@ import { fetchGitHubActivity, extractGitHubUrls, fetchLinkInfo, findAgentPRsActi
 import { cleanSlackText, createEnrichmentContext, getMessageContext } from "./slackThreadContext";
 import { normalizeSlackChannel } from "./slackChannels";
 import { fetchAgentTasks } from "./agentTasks";
-import { upsertBlock, extractBlock } from "./managedBlock";
-import { readLog, updateLog, isValidDate, writeSummary, readConfig } from "./files";
+import { upsertBlock } from "./managedBlock";
+import { updateLog, isValidDate, readConfig } from "./files";
 import { commitWorkLog } from "./git";
 import { applyLinkification } from "./copilot";
 import { DAILY_ACTIVITY_KEY } from "./constants";
@@ -756,35 +756,3 @@ export async function generateDailyActivity(date: string): Promise<string> {
   inFlightByDate.set(date, promise);
   return promise;
 }
-
-/**
- * Whether `date`'s log already has a Daily Activity block. Used to stop
- * automatic (scheduler-driven) generation from clobbering an entry that's
- * already there — e.g. after a server restart resets the scheduler's
- * in-memory "already generated today" guard. Manual regeneration (the
- * button / API route calling `generateDailyActivity` directly) intentionally
- * bypasses this check, since that's an explicit user request to refresh it.
- */
-export async function dailyActivityBlockExists(date: string): Promise<boolean> {
-  if (!isValidDate(date)) return false;
-  const existing = await readLog(date);
-  return extractBlock(existing, DAILY_ACTIVITY_KEY) !== null;
-}
-
-/**
- * Save a standalone copy of `date`'s Daily Activity under
- * `summaries/YYYY-MM-DD-daily-activity.md`, so the evening snapshot persists
- * independently of later edits to the log's managed block. Reuses the
- * block already in the log if one exists (never regenerates/clobbers an
- * existing entry); only generates a fresh one if the log doesn't have it yet
- * (e.g. the earlier scheduler trigger failed or was skipped).
- */
-export async function generateAndSaveDailyActivitySummary(date: string): Promise<string> {
-  if (!isValidDate(date)) throw new Error("Invalid date");
-  const existingLog = await readLog(date);
-  const section = extractBlock(existingLog, DAILY_ACTIVITY_KEY) ?? (await generateDailyActivity(date));
-  const filename = await writeSummary(`${date}-daily-activity.md`, section);
-  commitWorkLog(`docs(activity): save daily activity summary ${filename}`);
-  return filename;
-}
-
